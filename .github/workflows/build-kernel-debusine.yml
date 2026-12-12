@@ -19,7 +19,7 @@ name: build-debusine
 # Jobs:
 #   build   (debusine-pkg-builder container): submits prepare's .dsc to Debusine.
 #   publish (self-hosted runner): fetches the .deb files; S3 upload (daily path only).
-#   image   (disabled): custom Debian image with the kernel, via build-debian-image.yml.
+#   image   (disabled): custom Debian image with the kernel, via qcom-deb-images' debos.yml.
 #   release (debusine-pkg-builder container): Debusine promotion (release path only).
 
 on:
@@ -229,16 +229,26 @@ jobs:
   # image: build a custom Debian image (qcom-deb-images) with the kernel
   # publish fetched. Disabled for now.
   # ---------------------------------------------------------------------------
+  # The images are uploaded next to the kernel .debs that publish uploaded.
+  # When enabling this, also expose the image URL as an output of this
+  # workflow: image_url: ${{ jobs.image.outputs.artifacts_url }}
+  #
   # image:
   #   name: Build custom Debian image
   #   needs: [build, publish]
   #   if: ${{ needs.publish.result == 'success' }}
-  #   uses: $/.github/workflows/build-debian-image.yml
+  #   # TODO: pin to a SHA of qcom-deb-images main once the branch is merged,
+  #   # and drop qcom_deb_images_ref along with it
+  #   uses: qualcomm-linux/qcom-deb-images/.github/workflows/debos.yml@wip/obbardc/reusable-workflow-pt1
   #   permissions:
   #     contents: read  # actions/checkout
   #   with:
+  #     qcom_deb_images_ref: wip/obbardc/reusable-workflow-pt1
   #     suite: ${{ inputs.suite }}
-  #     kernel-artifact: kernel-debs-${{ inputs.kernel-variant }}-${{ inputs.suite }}
+  #     kernel_artifact: kernel-debs-${{ inputs.kernel-variant }}-${{ inputs.suite }}
+  #     artifact_suffix: -${{ inputs.kernel-variant }}
+  #     artifact_s3_bucket: ${{ vars.ARTIFACT_S3_BUCKET }}
+  #     artifact_s3_dir: ${{ github.repository_owner }}/pkg/debusine/${{ github.event.repository.name }}/${{ inputs.kernel-variant }}/${{ inputs.suite }}/${{ github.run_id }}-${{ github.run_attempt }}/image/
 
   # TODO: gate release etc on the image job
 
