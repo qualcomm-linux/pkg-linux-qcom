@@ -240,6 +240,39 @@
       },
       "debian_version_stub": "0qli1",
       "debian_version_suffix": ""
+    },
+    {
+      "kernel_variant": "mainline",
+      "suites": [
+        "forky"
+      ],
+      "git_clone": "https://github.com/torvalds/linux",
+      "srcpkg": "linux-mainline",
+      "binpkg": "linux-image-mainline",
+      "kernel_config": [],
+      "dkms": {},
+      "debian_version_stub": "0qli1",
+      "type": "Daily",
+      "branch_or_tag": "master",
+      "ref_strategy": "branch_tip",
+      "debian_version_suffix": "~"
+    },
+    {
+      "kernel_variant": "mainline",
+      "suites": [
+        "forky"
+      ],
+      "git_clone": "https://github.com/torvalds/linux",
+      "srcpkg": "linux-mainline",
+      "binpkg": "linux-image-mainline",
+      "kernel_config": [],
+      "dkms": {},
+      "debian_version_stub": "0qli1",
+      "type": "Release",
+      "target_workspace": "qli",
+      "branch_or_tag": "v7.4-rc6",
+      "ref_strategy": "pinned_ref",
+      "debian_version_suffix": ""
     }
   ]
 }
