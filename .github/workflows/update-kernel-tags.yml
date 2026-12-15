@@ -15,6 +15,9 @@ name: Update Kernel Tags
 # For each series, ci/scripts/propose-release-bump.py commits one bump per
 # variant on top of the default branch, and then:
 #   - no open bot PR for the series: push ci-bump/<series> and open one
+#   - no open PR, but a bot PR for the same tag was closed by hand without
+#     merging: the tag was declined, so leave the series alone until a
+#     newer tag appears. Reopening that PR takes the decline back.
 #   - an open bot PR with the same Release rows: leave it alone, even if
 #     the default branch has moved on, since every push builds kernels
 #   - an open bot PR with older rows, or one whose base has had the
@@ -28,8 +31,12 @@ name: Update Kernel Tags
 # branch has an open PR by anyone else is skipped, so their commits are not
 # overwritten. The push to an open PR uses --force-with-lease against the
 # head the PR was listed with, so a push made in the meantime is not lost.
-# A ci-bump/ branch with no open PR is left over from a PR closed by hand
-# or a failed run, and is overwritten. Merged PRs have their branch deleted
+# Each PR's body names the tag it proposes in a hidden marker line, which
+# a closed PR keeps, so a declined tag is also read from GitHub. The bot
+# removes the marker from a PR before closing it itself, so only a PR
+# closed by hand declines its tag. Apart from a declined tag, a ci-bump/
+# branch with no open PR is left over from a PR closed by hand or a failed
+# run, and is overwritten. Merged PRs have their branch deleted
 # by GitHub, so no cleanup job is needed.
 #
 # Each PR is labelled automation, the repository's existing label for
@@ -62,16 +69,15 @@ name: Update Kernel Tags
 
 on:
   # Scheduled runs only ever happen on the default branch, from its latest
-  # commit, so this cannot be tried out from a branch. Enable once manual
-  # runs have shown the flow works.
+  # commit, so this cannot be tried out from a branch.
   #
   # Hourly, so a new tag gets its PR soon after it is pushed. A run with
   # nothing new only lists tags and PRs and pushes nothing, so it builds
   # no kernels. Off the hour, as GitHub delays or drops scheduled runs at
   # the start of the hour under load.
   # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule
-  # schedule:
-  #   - cron: '17 * * * *'
+  schedule:
+    - cron: '17 * * * *'
 
   # The "Run workflow" button only appears once this file is on the default
   # branch. Before that, a workflow that has run at least once (for example
@@ -200,8 +206,8 @@ jobs:
           fi
 
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          # Always the copy on the default branch, which is what the bot
-          # runs from once the schedule is on. Its header says how it works.
+          # Always the copy on the default branch, which is what scheduled
+          # runs use. Its header says how it works.
           workflow_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$BASE_BRANCH/.github/workflows/update-kernel-tags.yml"
 
           # The list is read on fd 3, so nothing in the loop can eat it.
@@ -213,7 +219,7 @@ jobs:
             branch="ci-bump/$group"
             prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
               --head "$branch" \
-              --json url,headRefOid,author,isCrossRepository \
+              --json url,headRefOid,title,body,author,isCrossRepository \
               --jq 'map(select(.isCrossRepository | not))')
             others=$(jq -r --arg bot "$BOT_USERNAME" '
               map(select(.author.login != $bot) | .url) | join(" ")
@@ -226,6 +232,12 @@ jobs:
             pr=$(jq -c 'first // {}' <<< "$prs")
             pr_url=$(jq -r '.url // empty' <<< "$pr")
             pr_head=$(jq -r '.headRefOid // empty' <<< "$pr")
+            pr_title=$(jq -r '.title // empty' <<< "$pr")
+            pr_marker=$(jq -r '
+              .body // "" | split("\n") | map(rtrimstr("\r"))
+              | map(select(startswith("<!-- update-kernel-tags: ")))
+              | first // empty
+            ' <<< "$pr")
 
             # Commits one bump per variant on the local $branch, on top of
             # origin/$BASE_BRANCH, or leaves no $branch when the group's
@@ -238,6 +250,11 @@ jobs:
 
             if ! git rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
               if [[ -n "$pr_url" ]]; then
+                # Drop the marker first, so this close by the bot does not
+                # read as the tag being declined.
+                gh pr view "$pr_url" --json body --jq .body \
+                  | sed '/^<!-- update-kernel-tags: .* -->/d' \
+                  | gh pr edit "$pr_url" --body-file -
                 gh pr close "$pr_url" --delete-branch --comment \
                   "\`$BASE_BRANCH\` already pins the newest tag for $variants, so this bump is no longer needed. Closed by the [update-kernel-tags workflow]($run_url)."
                 summary "$group: up to date, closed $pr_url"
@@ -257,6 +274,9 @@ jobs:
                  | .branch_or_tag] | unique | join(", ")
             ' <<< "$new_matrix")
             title="ci: bump $group Release refs to $tags"
+            # Names the proposed tag in the body, which a closed PR keeps,
+            # so a run can tell which tag a PR closed by hand declined.
+            marker="<!-- update-kernel-tags: $tags -->"
             body=$(cat <<EOF
           Moves the Release rows of $variants in \`ci/build-matrix.json\` to the newest \`$group\` tag, \`$tags\`:
 
@@ -266,17 +286,34 @@ jobs:
 
           Opened by the [update-kernel-tags workflow]($run_url) with \`ci/scripts/propose-release-bump.py\`. The bot updates this PR when a newer tag appears and closes it when \`$BASE_BRANCH\` no longer needs it.
 
+          To decline \`$tags\`, close this PR without merging: the bot then leaves \`$group\` alone until a newer tag appears. To take that back, reopen this PR and the bot manages it again on its next run.
+
           How the bot works: [\`update-kernel-tags.yml\`]($workflow_url)
+
+          $marker
           EOF
             )
 
             if [[ -z "$pr_url" ]]; then
-              # TODO: a bump PR closed by hand to decline it comes back on
-              # the next run with the same tag, within the hour once the
-              # schedule is on. Skip a tag whose bot PR was closed without
-              # merging, or add an "ignore <tag>" comment command, before
-              # enabling it.
-              #
+              # A bot PR for this tag closed without merging declined it.
+              # Tags only move forward, so the latest closed PRs are
+              # enough. The branch is left as it is, so the PR can be
+              # reopened to take the decline back.
+              declined=$(gh pr list --repo "$GITHUB_REPOSITORY" \
+                --state closed --head "$branch" --author "$BOT_USERNAME" \
+                --limit 20 --json url,body,mergedAt,isCrossRepository \
+                | jq -r --arg marker "$marker" '
+                  map(select((.isCrossRepository | not)
+                             and .mergedAt == null
+                             and (.body | split("\n") | map(rtrimstr("\r"))
+                                  | index($marker))))
+                  | first | .url // empty')
+              if [[ -n "$declined" ]]; then
+                summary "$group: $tags declined in $declined, skipped"
+                echo "::endgroup::"
+                continue
+              fi
+
               # The branch can be left over from a PR closed by hand or
               # from a run that pushed but failed to open the PR. With no
               # open PR on it, it is the bot's to overwrite.
@@ -311,7 +348,16 @@ jobs:
                   "$(release_rows "$new_matrix" "$variants")" &&
                   "$(release_rows "$pr_base_matrix" "$variants")" == \
                   "$(release_rows "$main_matrix" "$variants")" ]]; then
-              summary "$group: $pr_url is up to date ($tags)"
+              # A run that pushed but then failed to edit the PR leaves
+              # the old title and marker, and closing the PR would then
+              # decline the old tag rather than this one. Mend them
+              # without pushing, which starts no builds.
+              if [[ "$pr_title" != "$title" || "$pr_marker" != "$marker" ]]; then
+                gh pr edit "$pr_url" --title "$title" --body "$body"
+                summary "$group: $pr_url is up to date ($tags), updated its title and description"
+              else
+                summary "$group: $pr_url is up to date ($tags)"
+              fi
               echo "::endgroup::"
               continue
             fi
