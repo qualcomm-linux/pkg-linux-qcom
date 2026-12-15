@@ -68,6 +68,22 @@ name: Update Kernel Tags
 # Testing: the scripts come from the ref the workflow runs on, but the bumps
 # are always made against the default branch. A run on any branch therefore
 # opens real bump PRs; close them without merging, as merging releases.
+#
+# TODO: only a real run tests this, and every run that opens or updates a
+# PR also starts kernel builds. Ways to test it more cheaply:
+#   - a dry-run input for workflow_dispatch that does everything up to the
+#     first push or gh write and lists in the job summary what it would do
+#   - move this run: script to ci/scripts/, so it can be run locally and
+#     checked with shellcheck, with git push and gh writes behind
+#     functions that a test can stub
+#   - tests for the decisions on fixture matrices and canned gh JSON: the
+#     series grouping, release_rows, refresh versus leave alone, and the
+#     declined-tag match
+#   - tests for bump_matrix() and date_key() in propose-release-bump.py,
+#     with resolve-kernel-ref.sh stubbed, covering respins and undated refs
+#   - an end-to-end run against a scratch repository with its own tag
+#     series and no build workflows, to walk through open, refresh, close,
+#     decline and reopen without building anything
 
 on:
   # Scheduled runs only ever happen on the default branch, from its latest
