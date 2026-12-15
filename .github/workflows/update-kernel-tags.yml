@@ -1,0 +1,316 @@
+name: Update Kernel Tags
+
+# Propose pull requests that move the Release refs in ci/build-matrix.json
+# to the newest upstream tag (#188). Merging such a PR makes release.yml
+# release the variants to qli, so a maintainer reviews and merges every
+# bump; release-dry-run.yml builds them on the PR first.
+#
+# Variants whose Daily rows follow the same tag series (the same git_clone
+# and tag_pattern), such as qcom-next and qcom-next-debug, always move
+# together and share one PR. Only variants with a Release row and a
+# latest_tag Daily row take part. The series is named after the tag
+# pattern without its trailing -[0-9]*, and its PR comes from the branch
+# ci-bump/<series>.
+#
+# For each series, ci/scripts/propose-release-bump.py commits one bump per
+# variant on top of the default branch, and then:
+#   - no open bot PR for the series: push ci-bump/<series> and open one
+#   - an open bot PR with the same Release rows: leave it alone, even if
+#     the default branch has moved on, since every push builds kernels
+#   - an open bot PR with older rows, or one whose base has had the
+#     series' Release rows changed since, for example by a respin that
+#     raised debian_version_stub: force-push the new bump to its branch,
+#     so the PR keeps its number and discussion
+#   - nothing to bump but a bot PR is open: close it and delete its branch
+#
+# Only the bot's own open PRs from ci-bump/ are touched, and their state is
+# read from GitHub on every run; nothing is stored elsewhere. A series whose
+# branch has an open PR by anyone else is skipped, so their commits are not
+# overwritten. The push to an open PR uses --force-with-lease against the
+# head the PR was listed with, so a push made in the meantime is not lost.
+# A ci-bump/ branch with no open PR is left over from a PR closed by hand
+# or a failed run, and is overwritten. Merged PRs have their branch deleted
+# by GitHub, so no cleanup job is needed.
+#
+# Each PR is labelled automation, the repository's existing label for
+# PRs opened by bots, so the bot's PRs can be filtered for; #188 called
+# it auto-release-bump. The bot finds its own PRs by branch and author,
+# not by label, so removing the label from a PR changes nothing.
+#
+# Each run lists what it did per series in the job summary.
+#
+# The PR has to come from a bot token rather than GITHUB_TOKEN: GitHub does
+# not run workflows on PRs opened with GITHUB_TOKEN, so pr-build.yml would
+# never build the change. The token is that of the existing
+# qcom-service-bot account, which is enabled in this repository. #188 first
+# planned a token minted from a new release-bump-app GitHub App with
+# actions/create-github-app-token, but settled on qcom-service-bot
+# instead, so no App and no token-minting step are needed. Plain git and
+# gh are used because no create-pull-request action is on the
+# organisation's allowlist.
+#
+# Needs, available to this repository:
+#   secrets.DEB_PKG_BOT_CI_TOKEN     qcom-service-bot token able to push
+#                                    branches and open and label PRs
+#   vars.DEB_PKG_BOT_CI_NAME         commit author name
+#   vars.DEB_PKG_BOT_CI_EMAIL        commit author email
+#   vars.DEB_PKG_BOT_CI_USERNAME     GitHub login the PRs are opened as
+#
+# Testing: the scripts come from the ref the workflow runs on, but the bumps
+# are always made against the default branch. A run on any branch therefore
+# opens real bump PRs; close them without merging, as merging releases.
+
+on:
+  # Scheduled runs only ever happen on the default branch, from its latest
+  # commit, so this cannot be tried out from a branch. Enable once manual
+  # runs have shown the flow works.
+  #
+  # Hourly, so a new tag gets its PR soon after it is pushed. A run with
+  # nothing new only lists tags and PRs and pushes nothing, so it builds
+  # no kernels. Off the hour, as GitHub delays or drops scheduled runs at
+  # the start of the hour under load.
+  # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule
+  # schedule:
+  #   - cron: '17 * * * *'
+
+  # The "Run workflow" button only appears once this file is on the default
+  # branch. Before that, a workflow that has run at least once (for example
+  # from a push) can be dispatched on a branch with:
+  #   gh workflow run update-kernel-tags.yml \
+  #     --repo qualcomm-linux/pkg-linux-qcom --ref <branch>
+  # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, across every trigger, since they all push the same
+# ci-bump/ branches and edit the same PRs. A run that is still waiting
+# can be replaced by a newer one, which loses nothing: each run works
+# out every series again from GitHub. Another workflow that pushes
+# ci-bump/ branches on a schedule should use this group too. One that
+# acts on requests, such as comment commands, must not, as a waiting
+# request could be dropped; --force-with-lease keeps its pushes safe.
+concurrency:
+  group: update-kernel-tags
+  cancel-in-progress: false
+
+jobs:
+  update-kernel-tags:
+    name: Propose tag updates as PRs
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read  # actions/checkout; writes use the separate bot token
+    steps:
+      # The scripts come from the ref the workflow runs on, so a branch can
+      # be tried out with workflow_dispatch. The bumps themselves are always
+      # made on top of the default branch: propose-release-bump.py works in
+      # a worktree of origin/<base>.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open or update one bump PR per tag series
+        env:
+          GH_TOKEN: ${{ secrets.DEB_PKG_BOT_CI_TOKEN }}
+          BOT_NAME: ${{ vars.DEB_PKG_BOT_CI_NAME }}
+          BOT_EMAIL: ${{ vars.DEB_PKG_BOT_CI_EMAIL }}
+          BOT_USERNAME: ${{ vars.DEB_PKG_BOT_CI_USERNAME }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          missing=()
+          [[ -n "$GH_TOKEN" ]] || missing+=(secrets.DEB_PKG_BOT_CI_TOKEN)
+          [[ -n "$BOT_NAME" ]] || missing+=(vars.DEB_PKG_BOT_CI_NAME)
+          [[ -n "$BOT_EMAIL" ]] || missing+=(vars.DEB_PKG_BOT_CI_EMAIL)
+          [[ -n "$BOT_USERNAME" ]] || missing+=(vars.DEB_PKG_BOT_CI_USERNAME)
+          if (( ${#missing[@]} )); then
+            echo "ERROR: not set for this repository: ${missing[*]}" >&2
+            exit 1
+          fi
+
+          gh auth setup-git
+          git config user.name "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+
+          summary() {
+            echo "$*"
+            echo "- $*" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          # The Release rows of the given variants, to tell whether two
+          # matrices bump a group the same way. Daily rows are left out,
+          # so a Daily-only change on $BASE_BRANCH does not rebuild an
+          # otherwise current PR.
+          release_rows() {
+            jq -S --arg variants "$2" '
+              ($variants | split(",")) as $vs
+              | [.deliveries[]
+                 | select(.type == "Release")
+                 | select(.kernel_variant as $v | $vs | index($v))]
+            ' <<< "$1"
+          }
+
+          # Group the variants whose Daily row follows the same tag series
+          # (git_clone and tag_pattern), such as qcom-next and
+          # qcom-next-debug, so each new tag gets one PR. The group is
+          # named after the tag pattern: qcom-next-[0-9]* gives qcom-next.
+          # propose-release-bump.py starts from origin/$BASE_BRANCH, which
+          # the checkout of another ref does not necessarily fetch.
+          git fetch -q --depth=1 origin \
+            "+refs/heads/$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH"
+          base_matrix=$(git show "origin/$BASE_BRANCH:ci/build-matrix.json")
+          groups=$(jq -r '
+            .deliveries as $rows
+            | [$rows[] | select(.type == "Release") | .kernel_variant] as $released
+            | [$rows[]
+               | select(.type == "Daily" and .ref_strategy == "latest_tag")
+               | select(.kernel_variant as $v | $released | index($v))]
+            | group_by([.git_clone, .tag_pattern])[]
+            | (.[0].tag_pattern | sub("-\\[0-9\\]\\*$"; "")
+               | gsub("[^A-Za-z0-9._-]"; "_"))
+              + " " + (map(.kernel_variant) | join(","))
+          ' <<< "$base_matrix")
+          dups=$(cut -d' ' -f1 <<< "$groups" | sort | uniq -d)
+          if [[ -n "$dups" ]]; then
+            echo "ERROR: tag series with the same name: $dups" >&2
+            exit 1
+          fi
+          # A here-string of an empty list still feeds the loop one empty
+          # line, which would run the script with --variant "".
+          if [[ -z "$groups" ]]; then
+            echo "No variant has both a Release row and a latest_tag Daily row on \`$BASE_BRANCH\`, so there is nothing to bump." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          # Always the copy on the default branch, which is what the bot
+          # runs from once the schedule is on. Its header says how it works.
+          workflow_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$BASE_BRANCH/.github/workflows/update-kernel-tags.yml"
+
+          # The list is read on fd 3, so nothing in the loop can eat it.
+          while read -r -u 3 group variants; do
+            echo "::group::$group ($variants)"
+            # Every open PR from this repository's ci-bump/<series>, by
+            # anyone; PRs from forks with the same branch name do not
+            # use this branch. Only the bot's own PR is managed here.
+            branch="ci-bump/$group"
+            prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
+              --head "$branch" \
+              --json url,headRefOid,author,isCrossRepository \
+              --jq 'map(select(.isCrossRepository | not))')
+            others=$(jq -r --arg bot "$BOT_USERNAME" '
+              map(select(.author.login != $bot) | .url) | join(" ")
+            ' <<< "$prs")
+            if [[ -n "$others" ]]; then
+              summary "$group: skipped, $branch has a PR not opened by the bot: $others"
+              echo "::endgroup::"
+              continue
+            fi
+            pr=$(jq -c 'first // {}' <<< "$prs")
+            pr_url=$(jq -r '.url // empty' <<< "$pr")
+            pr_head=$(jq -r '.headRefOid // empty' <<< "$pr")
+
+            # Commits one bump per variant on the local $branch, on top of
+            # origin/$BASE_BRANCH, or leaves no $branch when the group's
+            # Release rows already pin the newest tag.
+            ci/scripts/propose-release-bump.py \
+              --base "$BASE_BRANCH" \
+              --variant "$variants" \
+              --branch "$branch" \
+              --no-push --yes < /dev/null
+
+            if ! git rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+              if [[ -n "$pr_url" ]]; then
+                gh pr close "$pr_url" --delete-branch --comment \
+                  "\`$BASE_BRANCH\` already pins the newest tag for $variants, so this bump is no longer needed. Closed by the [update-kernel-tags workflow]($run_url)."
+                summary "$group: up to date, closed $pr_url"
+              else
+                summary "$group: up to date"
+              fi
+              echo "::endgroup::"
+              continue
+            fi
+
+            new_matrix=$(git show "$branch:ci/build-matrix.json")
+            tags=$(jq -r --arg variants "$variants" '
+              ($variants | split(",")) as $vs
+              | [.deliveries[]
+                 | select(.type == "Release")
+                 | select(.kernel_variant as $v | $vs | index($v))
+                 | .branch_or_tag] | unique | join(", ")
+            ' <<< "$new_matrix")
+            title="ci: bump $group Release refs to $tags"
+            body=$(cat <<EOF
+          Moves the Release rows of $variants in \`ci/build-matrix.json\` to the newest \`$group\` tag, \`$tags\`:
+
+          $(git log --reverse --format='- %s' "origin/$BASE_BRANCH..$branch")
+
+          Merging this PR releases these variants to qli. \`release-dry-run.yml\` builds them here first.
+
+          Opened by the [update-kernel-tags workflow]($run_url) with \`ci/scripts/propose-release-bump.py\`. The bot updates this PR when a newer tag appears and closes it when \`$BASE_BRANCH\` no longer needs it.
+
+          How the bot works: [\`update-kernel-tags.yml\`]($workflow_url)
+          EOF
+            )
+
+            if [[ -z "$pr_url" ]]; then
+              # TODO: a bump PR closed by hand to decline it comes back on
+              # the next run with the same tag, within the hour once the
+              # schedule is on. Skip a tag whose bot PR was closed without
+              # merging, or add an "ignore <tag>" comment command, before
+              # enabling it.
+              #
+              # The branch can be left over from a PR closed by hand or
+              # from a run that pushed but failed to open the PR. With no
+              # open PR on it, it is the bot's to overwrite.
+              git push --force origin "refs/heads/$branch:refs/heads/$branch"
+              pr_url=$(gh pr create --repo "$GITHUB_REPOSITORY" \
+                --base "$BASE_BRANCH" \
+                --head "$branch" \
+                --title "$title" \
+                --label automation \
+                --body "$body")
+              summary "$group: opened $pr_url ($tags)"
+              echo "::endgroup::"
+              continue
+            fi
+
+            # Every push builds kernels, so the PR is only pushed to when
+            # its Release rows for this group would change. A PR on an older
+            # $BASE_BRANCH with the same rows is left as it is, unless
+            # $BASE_BRANCH has changed those rows since the PR's merge
+            # base: a field the PR leaves alone, such as a
+            # debian_version_stub raised by a respin, would otherwise be
+            # merged as $BASE_BRANCH has it rather than as bumped.
+            git fetch -q --depth=1 origin "$pr_head"
+            pr_matrix=$(git show "$pr_head:ci/build-matrix.json")
+            pr_base=$(gh api \
+              "repos/$GITHUB_REPOSITORY/compare/$BASE_BRANCH...$pr_head" \
+              --jq .merge_base_commit.sha)
+            git fetch -q --depth=1 origin "$pr_base"
+            pr_base_matrix=$(git show "$pr_base:ci/build-matrix.json")
+            main_matrix=$(git show "origin/$BASE_BRANCH:ci/build-matrix.json")
+            if [[ "$(release_rows "$pr_matrix" "$variants")" == \
+                  "$(release_rows "$new_matrix" "$variants")" &&
+                  "$(release_rows "$pr_base_matrix" "$variants")" == \
+                  "$(release_rows "$main_matrix" "$variants")" ]]; then
+              summary "$group: $pr_url is up to date ($tags)"
+              echo "::endgroup::"
+              continue
+            fi
+
+            # Replace the PR's commits with the new bump on the latest
+            # $BASE_BRANCH. The lease refuses the push if anyone pushed to
+            # the branch since the PR was listed.
+            git push --force-with-lease="refs/heads/$branch:$pr_head" \
+              origin "refs/heads/$branch:refs/heads/$branch"
+            gh pr edit "$pr_url" --title "$title" --body "$body"
+            gh pr comment "$pr_url" --body \
+              "Updated to \`$tags\` on the latest \`$BASE_BRANCH\` by the [update-kernel-tags workflow]($run_url)."
+            summary "$group: updated $pr_url ($tags)"
+            echo "::endgroup::"
+          done 3<<< "$groups"
