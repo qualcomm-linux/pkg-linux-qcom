@@ -115,8 +115,14 @@ on:
   push:
     branches:
       - main
-    paths:
-      - ci/build-matrix.json
+      # TODO: TEMPORARY, drop before merging. Runs the real job on every
+      # push to this branch, so changes can be tested without dispatching
+      # by hand. It opens and updates real bump PRs against the default
+      # branch. The paths filter is off meanwhile, as it would apply to
+      # this branch too.
+      - wip/obbardc/autobump-qcom-kernel
+    # paths:
+    #   - ci/build-matrix.json
 
 permissions:
   contents: read
