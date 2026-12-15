@@ -8,7 +8,8 @@ For each kernel variant with a Release row, resolve the newest tag of its
 Daily row (ref_strategy latest_tag) with ci/scripts/resolve-kernel-ref.sh, the
 same lookup daily.yml uses. When that tag's trailing YYYYMMDD is newer than
 the Release row's branch_or_tag, the row is bumped to it. A Release row never
-moves backwards.
+moves backwards: one pinning a respin of a tag, such as -YYYYMMDD.1, counts
+as the same date and is not moved back to the original tag.
 
 A bump imports a new upstream version, so the Debian revision starts again:
 debian_version_stub is reset to DEFAULT_DEBIAN_VERSION_STUB on the variant's
@@ -107,8 +108,10 @@ MATRIX_REL_PATH = "ci/build-matrix.json"
 # The debian_version_stub of a variant whose Release ref was just bumped.
 DEFAULT_DEBIAN_VERSION_STUB = "0qli1"
 
-# The snapshot date resolve-kernel-ref.sh sorts tags on.
-DATE_SUFFIX = re.compile(r"-(\d{8})$")
+# The snapshot date resolve-kernel-ref.sh sorts tags on. A Release row may
+# pin a respin, -YYYYMMDD.<n> (see derive-localversion.sh); only the date is
+# compared, as resolve-kernel-ref.sh never returns respins.
+DATE_SUFFIX = re.compile(r"-(\d{8})(?:\.\d+)?$")
 
 
 def log(msg):
