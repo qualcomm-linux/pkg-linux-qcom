@@ -81,6 +81,19 @@ on:
   # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
   workflow_dispatch:
 
+  # A change to the matrix on main can leave an open bump PR stale: a
+  # respin that raises debian_version_stub, a Release ref bumped by hand,
+  # or the bump merged by another route. Running then refreshes or closes
+  # the PR at once rather than at the next scheduled run. A change that
+  # does not touch the series' Release rows leaves the PR alone, so this
+  # does not rebuild kernels on every push to main.
+  # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push
+  push:
+    branches:
+      - main
+    paths:
+      - ci/build-matrix.json
+
 permissions:
   contents: read
 
