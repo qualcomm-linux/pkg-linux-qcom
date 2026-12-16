@@ -123,7 +123,11 @@ jobs:
       variant: ${{ inputs.image-variant }}
       kernel_artifact: ${{ inputs.kernel-artifact }}
       kernel_artifact_packages: ${{ needs.kernel-packages.outputs.packages }}
-      artifact_suffix: -${{ inputs.kernel-variant }}
+      # HACK: debos.yml names its build_url artifact after artifact_suffix
+      # alone, so make the suffix unique per image until it names it after
+      # the whole artifact prefix; the image file names repeat the suite and
+      # image variant meanwhile.
+      artifact_suffix: -${{ inputs.kernel-variant }}-${{ inputs.suite }}-${{ inputs.image-variant }}
       # These images only exist to boot and test the kernel; they are never
       # released, so their SBOMs and licence summary would go unused and only
       # slow down every build. The images qcom-deb-images releases get theirs
