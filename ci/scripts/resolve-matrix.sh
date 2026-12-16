@@ -22,6 +22,10 @@ set -euo pipefail
 #     no entry gets no DKMS modules, so {} means none for any suite. This
 #     lets suites that lack a module differ from suites that ship it, e.g. a
 #     suite whose build path doesn't yet carry a given DKMS package.
+#     images is an optional object keyed by suite like dkms, whose value is
+#     the list of qcom-deb-images image variants (e.g. "console",
+#     "weston-multimedia") to build with that suite's kernel; a missing key,
+#     or a missing images, builds no image.
 #
 # Each flattened leg's final debian_revision is derived from
 # debian_version_stub, suite_suffix_mapping[suite], and the delivery type via
@@ -55,7 +59,9 @@ set -euo pipefail
 #   debian_version_suffix are consumed and removed). kernel_config and dkms are
 #   joined into the comma-separated strings that build-kernel-deb.yml's
 #   kernel-config and dkms inputs — and in turn prepare-source.sh's
-#   --kernel-config and --dkms — expect.
+#   --kernel-config and --dkms — expect. images is the suite's list of image
+#   variants, kept as a JSON array (empty for none) so callers can pass it on
+#   with toJSON() and run a matrix over it.
 #
 # Exit codes:
 #   0  Success, at least one entry emitted.
@@ -177,6 +183,33 @@ validation_errors=$(jq -r '
     else (.dkms | to_entries[] | dkms_list_errors(.value; "dkms[" + .key + "]"))
     end;
 
+  # images is optional and keyed by suite like dkms; each value lists the
+  # qcom-deb-images image variants to build with the kernel of that suite. The
+  # variant names themselves are checked by the qcom-deb-images recipes.
+  def image_list_errors($list; $label):
+    if ($list | type) != "array"
+    then $label + " must be an array"
+    elif any($list[]; type != "string" or length == 0)
+    then $label + " must contain only non-empty strings"
+    elif any($list[]; test("^[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?$") | not)
+    then $label + " entries must use lowercase letters, digits, and internal hyphens"
+    elif ([$list[]] | unique | length) != ($list | length)
+    then $label + " must not contain duplicates"
+    else empty
+    end;
+
+  def images_valid:
+    if has("images") | not
+    then empty
+    elif (.images | type) != "object"
+    then "images must be an object mapping each suite to its image variant list"
+    elif (.suites | type) != "array"
+    then empty                      # suites_valid already reports this
+    elif (((.images | keys) - [.suites[]]) | length) > 0
+    then "images names suite(s) not in suites: " + (((.images | keys) - [.suites[]]) | join(", "))
+    else (.images | to_entries[] | image_list_errors(.value; "images[" + .key + "]"))
+    end;
+
   def suites_valid:
     if (.suites | type) != "array" or (.suites | length) == 0
     then "suites must be a non-empty array"
@@ -210,6 +243,7 @@ validation_errors=$(jq -r '
       suites_valid,
       kernel_config_valid,
       dkms_valid,
+      images_valid,
       if (.debian_version_stub | type) == "string" and (.debian_version_stub | test("~$"))
       then "debian_version_stub must not end in ~"
       else empty end,
@@ -373,7 +407,8 @@ result=$(jq -c \
         | . + {
             "suite": $suite,
             "kernel_config": ($row.kernel_config | join(",")),
-            "dkms": (($row.dkms[$suite] // []) | join(","))
+            "dkms": (($row.dkms[$suite] // []) | join(",")),
+            "images": ($row.images[$suite] // [])
           }
       ]
       | if length == 0
