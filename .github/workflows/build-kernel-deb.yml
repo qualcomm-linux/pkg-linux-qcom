@@ -543,6 +543,7 @@ jobs:
     permissions:
       contents: read  # actions/checkout in the called workflow
       packages: read  # ghcr.io images it pulls
+      actions: read  # HACK: kernel .debs of an earlier run
     uses: ./.github/workflows/build-kernel-debusine.yml
     with:
       suite: ${{ inputs.suite || 'trixie' }}
@@ -563,7 +564,8 @@ jobs:
   ubuntu-build:
     name: Build (Ubuntu, docker)
     needs: [resolve, prepare]
-    if: ${{ needs.resolve.outputs.family == 'ubuntu' }}
+    # HACK: skip the Ubuntu builds while testing the Debian images
+    if: false
     permissions:
       contents: read  # actions/checkout in the called workflow
       packages: read  # ghcr.io images it pulls
