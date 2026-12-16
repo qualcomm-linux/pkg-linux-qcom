@@ -44,7 +44,9 @@ name: Update Kernel Tags
 # it auto-release-bump. The bot finds its own PRs by branch and author,
 # not by label, so removing the label from a PR changes nothing.
 #
-# Each run lists what it did per series in the job summary.
+# Each run lists in the job summary, per series, its variants, the tags
+# their Release rows pin on the default branch, the newest upstream tag
+# and what it did.
 #
 # The PR has to come from a bot token rather than GITHUB_TOKEN: GitHub does
 # not run workflows on PRs opened with GITHUB_TOKEN, so pr-build.yml would
@@ -154,9 +156,13 @@ jobs:
           git config user.name "$BOT_NAME"
           git config user.email "$BOT_EMAIL"
 
+          # One row of the job summary's table, for the series the loop
+          # is on, saying what the run did with it.
           summary() {
-            echo "$*"
-            echo "- $*" >> "$GITHUB_STEP_SUMMARY"
+            echo "$group: $*"
+            printf '| `%s` | %s | %s | %s | %s |\n' \
+              "$group" "${variants//,/, }" "$pinned" "$newest" "$*" \
+              >> "$GITHUB_STEP_SUMMARY"
           }
 
           # The Release rows of the given variants, to tell whether two
@@ -191,6 +197,7 @@ jobs:
             | (.[0].tag_pattern | sub("-\\[0-9\\]\\*$"; "")
                | gsub("[^A-Za-z0-9._-]"; "_"))
               + " " + (map(.kernel_variant) | join(","))
+              + " " + .[0].git_clone + " " + .[0].tag_pattern
           ' <<< "$base_matrix")
           dups=$(cut -d' ' -f1 <<< "$groups" | sort | uniq -d)
           if [[ -n "$dups" ]]; then
@@ -210,9 +217,26 @@ jobs:
           # runs use. Its header says how it works.
           workflow_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$BASE_BRANCH/.github/workflows/update-kernel-tags.yml"
 
+          {
+            echo "| Series | Variants | Pinned on \`$BASE_BRANCH\` | Newest tag | Result |"
+            echo "| --- | --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           # The list is read on fd 3, so nothing in the loop can eat it.
-          while read -r -u 3 group variants; do
+          while read -r -u 3 group variants git_clone tag_pattern; do
             echo "::group::$group ($variants)"
+            # For the summary only: the tags the series' Release rows pin
+            # on $BASE_BRANCH, and the newest upstream tag, found the same
+            # way propose-release-bump.py finds it.
+            pinned=$(jq -r --arg variants "$variants" '
+              ($variants | split(",")) as $vs
+              | [.deliveries[]
+                 | select(.type == "Release")
+                 | select(.kernel_variant as $v | $vs | index($v))
+                 | "`" + .branch_or_tag + "`"] | unique | join(", ")
+            ' <<< "$base_matrix")
+            newest=\`$(ci/scripts/resolve-kernel-ref.sh --url "$git_clone" \
+              --latest-tag "$tag_pattern")\`
             # Every open PR from this repository's ci-bump/<series>, by
             # anyone; PRs from forks with the same branch name do not
             # use this branch. Only the bot's own PR is managed here.
@@ -225,7 +249,7 @@ jobs:
               map(select(.author.login != $bot) | .url) | join(" ")
             ' <<< "$prs")
             if [[ -n "$others" ]]; then
-              summary "$group: skipped, $branch has a PR not opened by the bot: $others"
+              summary "skipped: \`$branch\` has a PR not opened by the bot: $others"
               echo "::endgroup::"
               continue
             fi
@@ -257,9 +281,9 @@ jobs:
                   | gh pr edit "$pr_url" --body-file -
                 gh pr close "$pr_url" --delete-branch --comment \
                   "\`$BASE_BRANCH\` already pins the newest tag for $variants, so this bump is no longer needed. Closed by the [update-kernel-tags workflow]($run_url)."
-                summary "$group: up to date, closed $pr_url"
+                summary "up to date; closed $pr_url"
               else
-                summary "$group: up to date"
+                summary "up to date"
               fi
               echo "::endgroup::"
               continue
@@ -309,7 +333,7 @@ jobs:
                                   | index($marker))))
                   | first | .url // empty')
               if [[ -n "$declined" ]]; then
-                summary "$group: $tags declined in $declined, skipped"
+                summary "skipped: \`$tags\` declined in $declined"
                 echo "::endgroup::"
                 continue
               fi
@@ -324,7 +348,7 @@ jobs:
                 --title "$title" \
                 --label automation \
                 --body "$body")
-              summary "$group: opened $pr_url ($tags)"
+              summary "opened $pr_url for \`$tags\`"
               echo "::endgroup::"
               continue
             fi
@@ -354,9 +378,9 @@ jobs:
               # without pushing, which starts no builds.
               if [[ "$pr_title" != "$title" || "$pr_marker" != "$marker" ]]; then
                 gh pr edit "$pr_url" --title "$title" --body "$body"
-                summary "$group: $pr_url is up to date ($tags), updated its title and description"
+                summary "$pr_url already proposes \`$tags\`; updated its title and description"
               else
-                summary "$group: $pr_url is up to date ($tags)"
+                summary "$pr_url already proposes \`$tags\`"
               fi
               echo "::endgroup::"
               continue
@@ -370,6 +394,6 @@ jobs:
             gh pr edit "$pr_url" --title "$title" --body "$body"
             gh pr comment "$pr_url" --body \
               "Updated to \`$tags\` on the latest \`$BASE_BRANCH\` by the [update-kernel-tags workflow]($run_url)."
-            summary "$group: updated $pr_url ($tags)"
+            summary "updated $pr_url to \`$tags\`"
             echo "::endgroup::"
           done 3<<< "$groups"
