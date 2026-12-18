@@ -37,6 +37,15 @@
           "kgsl"
         ]
       },
+      "images": {
+        "trixie": [
+          "console",
+          "weston-multimedia"
+        ],
+        "forky": [
+          "console"
+        ]
+      },
       "debian_version_stub": "0qli1",
       "debian_version_suffix": "~"
     },
@@ -66,6 +75,15 @@
           "camx",
           "iris-vpu",
           "audioreach"
+        ]
+      },
+      "images": {
+        "trixie": [
+          "console",
+          "weston-multimedia"
+        ],
+        "forky": [
+          "console"
         ]
       },
       "debian_version_stub": "0qli1",

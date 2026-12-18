@@ -1,0 +1,102 @@
+name: test-debian-image
+
+# Reusable workflow: test a Debian image that build-debian-image.yml built
+# earlier in the calling run, reading its URL from the image-url-<kernel-
+# variant>-<suite>-<image-variant> artifact build-debian-image.yml saved.
+#
+# For now this only prints the URL and the parameters a test would be run
+# with, so the callers and their triggers can be wired up and checked before
+# any test runs.
+#
+# TODO: boot-test the image in LAVA through qcom-deb-images'
+# test-distro.yml, roughly:
+#
+#   test:
+#     needs: url
+#     uses: qualcomm-linux/qcom-deb-images/.github/workflows/test-distro.yml@<pin>
+#     permissions:
+#       checks: write
+#       contents: read
+#       packages: read
+#       pull-requests: write
+#     secrets:
+#       LAVATOKEN: ${{ secrets.LAVATOKEN }}
+#     with:
+#       url: ${{ needs.url.outputs.url }}
+#       build_id: ${{ github.run_id }}
+#       devices: ${{ inputs.lava-devices }}
+#       suite: ${{ inputs.suite }}
+#       variant: ${{ inputs.image-variant }}
+#       kernel: ${{ inputs.kernel-variant }}
+#       testkit_ref: testkit-2026.12.06
+#
+# Before enabling it:
+# - check LAVA can fetch the images from the URL: the upload action in
+#   debos.yml builds it from its default fileserver_url, which may not serve
+#   vars.ARTIFACT_S3_BUCKET.
+# - test-distro.yml runs each boot job with continue-on-error, so a board
+#   that fails to boot does not fail it; work out what should gate on.
+# - a reusable workflow's nested jobs are capped by the permissions of the job
+#   calling it, even when skipped, so every caller up the chain will have to
+#   grant checks and pull-requests write access.
+# - LAVATOKEN is not passed to runs from forks.
+# - possibly also make this runnable by hand (workflow_dispatch) with the URL
+#   of images already in S3, to re-run the tests without rebuilding them.
+#
+# TODO: check that uname -r and the installed kernel on the booted image match
+# the kernel the image was built with, so an image that picked up another
+# kernel from APT fails.
+# TODO: how can we trigger coral with this ??
+
+on:
+  workflow_call:
+    inputs:
+      suite:
+        description: 'Debian suite of the image (e.g. trixie, forky)'
+        type: string
+        required: true
+      image-variant:
+        description: 'qcom-deb-images image variant (e.g. console, weston-multimedia)'
+        type: string
+        default: 'console'
+      kernel-variant:
+        description: 'Kernel variant in the image (e.g. qcom-next)'
+        type: string
+        required: true
+      lava-devices:
+        description: 'Comma-separated LAVA devices to boot-test the image on'
+        type: string
+        # the qcom-next boot boards of qcom-deb-images' .github/lava-boards.yml
+        default: 'glymur-crd,qcs615-ride,qcs6490-rb3gen2,qrb2210-rb1,talos-lyra-evk'
+
+permissions: {}
+
+jobs:
+  url:
+    name: Test image (placeholder)
+    runs-on: ubuntu-26.04
+    permissions: {}
+    outputs:
+      url: ${{ steps.url.outputs.url }}
+    steps:
+      - name: Download the image URL
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-url-${{ inputs.kernel-variant }}-${{ inputs.suite }}-${{ inputs.image-variant }}
+
+      - name: Print the test parameters
+        id: url
+        env:
+          SUITE: ${{ inputs.suite }}
+          IMAGE_VARIANT: ${{ inputs.image-variant }}
+          KERNEL_VARIANT: ${{ inputs.kernel-variant }}
+          LAVA_DEVICES: ${{ inputs.lava-devices }}
+        run: |
+          set -euo pipefail
+          URL=$(cat image-url)
+          echo "url=${URL}" >>"$GITHUB_OUTPUT"
+          {
+            echo "Would test the ${SUITE} ${IMAGE_VARIANT} image with the ${KERNEL_VARIANT} kernel:"
+            echo "- URL: <${URL}>"
+            echo "- LAVA devices: ${LAVA_DEVICES}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

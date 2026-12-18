@@ -1,0 +1,130 @@
+name: build-debian-image-test
+
+# Standalone test of building a Debian image with build-debian-image.yml and
+# testing it with test-debian-image.yml, as the kernel builds do, with a
+# qcom-next kernel taken from the QLI APT repository instead of one built
+# here, so no kernel build has to run first.
+#
+# The kernel .debs are fetched into an artifact, the same way a kernel build
+# provides them to build-debian-image.yml; debos.yml installs them from there
+# (kernel_artifact) rather than from APT.
+#
+# It runs on push to wip/obbardc/build-debian-image or by hand
+# (workflow_dispatch); a run passes if the image jobs succeed.
+
+on:
+  push:
+    branches:
+      - wip/obbardc/build-debian-image
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Suite of the image'
+        type: choice
+        default: trixie
+        options:
+          - trixie
+          - forky
+      image-variant:
+        description: 'qcom-deb-images image variant (e.g. console, weston-multimedia)'
+        type: string
+        default: console
+      kernel-version:
+        description: 'qcom-next kernel version in the QLI repository, without the suite suffix (e.g. ~bpo13+1)'
+        type: string
+        # An older qcom-next kernel, so an image that picked up the newest
+        # kernel from APT instead stands out. Pinned so the test is
+        # reproducible; bump it once it drops out of the pool.
+        default: '7.4.0~rc1+git20261116~gbcadf724d605-0qli1'
+
+permissions: {}
+
+env:
+  QLI_URL: https://deb.debusine.qualcomm.com/qualcomm/qli
+  # a push has no inputs, so it gets the workflow_dispatch defaults
+  SUITE: ${{ inputs.suite || 'trixie' }}
+  # the suite suffix the QLI repository versions the kernel with; keep in
+  # step with suite_suffix_mapping in ci/build-matrix.json
+  KERNEL_VERSION: ${{ inputs.kernel-version || '7.4.0~rc1+git20261116~gbcadf724d605-0qli1' }}${{ (inputs.suite || 'trixie') == 'trixie' && '~bpo13+1' || '' }}
+
+jobs:
+  fetch-kernel:
+    name: Fetch qcom-next kernel
+    runs-on: [self-hosted, lecore-prd-u2404-arm64-xlrg-od-ephem]
+    permissions: {}
+    container:
+      image: public.ecr.aws/debian/debian:trixie
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download kernel .debs from the QLI APT repository
+        run: |
+          set -euxo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils
+
+          curl -fsSL "${QLI_URL}/dists/${SUITE}/main/binary-arm64/Packages.xz" |
+              xz -dc >Packages
+
+          # every binary of the pinned linux-qcom-next version, without the
+          # -dbg and -dbgsym ones; build-debian-image.yml picks the ones to
+          # install
+          awk -v ver="$KERNEL_VERSION" -v RS= -F'\n' '
+            {
+              delete f
+              for (i = 1; i <= NF; i++) {
+                k = $i; sub(/:.*/, "", k)
+                v = $i; sub(/^[^:]*: */, "", v)
+                f[k] = v
+              }
+              if (f["Source"] ~ /^linux-qcom-next( |$)/ && f["Version"] == ver &&
+                  f["Package"] !~ /dbg/)
+                print f["SHA256"], f["Filename"]
+            }' Packages >kernel-debs.list
+          [ -s kernel-debs.list ] || {
+              echo "::error::No linux-qcom-next ${KERNEL_VERSION} packages in the QLI ${SUITE} repository; pick another kernel-version"
+              exit 1
+          }
+
+          mkdir kernel-debs
+          while read -r sha256 filename; do
+              curl -fsSL -o "kernel-debs/${filename##*/}" "${QLI_URL}/${filename}"
+              echo "${sha256}  kernel-debs/${filename##*/}" | sha256sum -c -
+          done <kernel-debs.list
+          ls -l kernel-debs
+
+      - name: Upload kernel .debs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-debs-qcom-next
+          path: kernel-debs
+          retention-days: 1
+
+  build-image:
+    name: Build image
+    needs: fetch-kernel
+    uses: $/.github/workflows/build-debian-image.yml
+    permissions:
+      contents: read  # actions/checkout in debos.yml
+    with:
+      suite: ${{ inputs.suite || 'trixie' }}
+      image-variant: ${{ inputs.image-variant || 'console' }}
+      kernel-variant: qcom-next
+      kernel-artifact: kernel-debs-qcom-next
+      kernel-modules: ${{ contains(inputs.image-variant, 'multimedia') }}
+      # This is a test rather than a real kernel build, so keep its images
+      # out of the <variant>/<suite> trees that the real kernel builds and
+      # their images upload to, in a directory of its own that is easy to
+      # find and clean up.
+      artifact-s3-dir: ${{ github.repository_owner }}/pkg/debusine/${{ github.event.repository.name }}/build-debian-image-test/${{ github.run_id }}-${{ github.run_attempt }}/
+
+  test-image:
+    name: Test image
+    needs: build-image
+    uses: $/.github/workflows/test-debian-image.yml
+    permissions: {}
+    with:
+      suite: ${{ inputs.suite || 'trixie' }}
+      image-variant: ${{ inputs.image-variant || 'console' }}
+      kernel-variant: qcom-next

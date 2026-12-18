@@ -50,7 +50,7 @@ jobs:
         id: set-matrix
         run: |
           set -euo pipefail
-          MATRIX=$(ci/scripts/resolve-matrix.sh --type Daily)
+          MATRIX=$(ci/scripts/resolve-matrix.sh --type Daily --kernel-variant qcom-next)
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           echo "Matrix entries: $(echo "$MATRIX" | jq length)"
 
@@ -70,6 +70,7 @@ jobs:
     permissions:
       contents: read  # actions/checkout in the called workflow
       packages: read  # ghcr.io images it pulls
+      actions: read  # HACK: kernel .debs of an earlier run
     uses: ./.github/workflows/build-kernel-deb.yml
     with:
       suite: ${{ matrix.suite }}
@@ -87,6 +88,9 @@ jobs:
       # Mark the version so PR artifacts never collide with the daily build's
       # in the shared Debusine workspace.
       kver-extra: -pr${{ github.event.number }}
+      # The images the matrix lists for this leg; not tested in LAVA until
+      # it is known LAVA can fetch them from the URL the upload returns.
+      image-variants: ${{ toJSON(matrix.images) }}
     secrets:
       # No DEBUSINE_RELEASE_TOKEN: PR builds never promote to a release
       # workspace, so they leave target-workspace empty.

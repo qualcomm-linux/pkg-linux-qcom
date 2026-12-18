@@ -136,6 +136,10 @@ on:
         description: 'Debusine target workspace for release promotion (empty = daily/S3 path)'
         type: string
         default: ''
+      image-variants:
+        description: 'JSON array of qcom-deb-images image variants to build with the kernel of a Debian suite (e.g. ["console"]); empty array builds none'
+        type: string
+        default: '[]'
     secrets:
       DEBUSINE_USER:
         description: 'Debusine account used to submit CI and release builds'
@@ -539,6 +543,7 @@ jobs:
     permissions:
       contents: read  # actions/checkout in the called workflow
       packages: read  # ghcr.io images it pulls
+      actions: read  # HACK: kernel .debs of an earlier run
     uses: ./.github/workflows/build-kernel-debusine.yml
     with:
       suite: ${{ inputs.suite || 'trixie' }}
@@ -546,6 +551,8 @@ jobs:
       srcpkg: ${{ inputs.srcpkg || 'linux-qcom-next' }}
       debusine-parent-workspace: ${{ inputs.debusine-parent-workspace || vars.DEBUSINE_PARENT_WORKSPACE || 'qli-ci' }}
       target-workspace: ${{ inputs.target-workspace || '' }}
+      # a workflow_dispatch run has no such inputs, and builds no image
+      image-variants: ${{ inputs.image-variants || '[]' }}
     secrets:
       DEBUSINE_USER: ${{ secrets.DEBUSINE_USER }}
       DEBUSINE_TOKEN: ${{ secrets.DEBUSINE_TOKEN }}
@@ -557,7 +564,8 @@ jobs:
   ubuntu-build:
     name: Build (Ubuntu, docker)
     needs: [resolve, prepare]
-    if: ${{ needs.resolve.outputs.family == 'ubuntu' }}
+    # HACK: skip the Ubuntu builds while testing the Debian images
+    if: false
     permissions:
       contents: read  # actions/checkout in the called workflow
       packages: read  # ghcr.io images it pulls
