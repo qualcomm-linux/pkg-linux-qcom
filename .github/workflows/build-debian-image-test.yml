@@ -9,10 +9,13 @@ name: build-debian-image-test
 # provides them to build-debian-image.yml; debos.yml installs them from there
 # (kernel_artifact) rather than from APT.
 #
-# It runs by hand (workflow_dispatch); a run passes if the image jobs
-# succeed.
+# It runs on push to wip/obbardc/build-debian-image or by hand
+# (workflow_dispatch); a run passes if the image jobs succeed.
 
 on:
+  push:
+    branches:
+      - wip/obbardc/build-debian-image
   workflow_dispatch:
     inputs:
       suite:
@@ -38,10 +41,11 @@ permissions: {}
 
 env:
   QLI_URL: https://deb.debusine.qualcomm.com/qualcomm/qli
-  SUITE: ${{ inputs.suite }}
+  # a push has no inputs, so it gets the workflow_dispatch defaults
+  SUITE: ${{ inputs.suite || 'trixie' }}
   # the suite suffix the QLI repository versions the kernel with; keep in
   # step with suite_suffix_mapping in ci/build-matrix.json
-  KERNEL_VERSION: ${{ inputs.kernel-version }}${{ inputs.suite == 'trixie' && '~bpo13+1' || '' }}
+  KERNEL_VERSION: ${{ inputs.kernel-version || '7.4.0~rc1+git20261116~gbcadf724d605-0qli1' }}${{ (inputs.suite || 'trixie') == 'trixie' && '~bpo13+1' || '' }}
 
 jobs:
   fetch-kernel:
@@ -104,8 +108,8 @@ jobs:
     permissions:
       contents: read  # actions/checkout in debos.yml
     with:
-      suite: ${{ inputs.suite }}
-      image-variant: ${{ inputs.image-variant }}
+      suite: ${{ inputs.suite || 'trixie' }}
+      image-variant: ${{ inputs.image-variant || 'console' }}
       kernel-variant: qcom-next
       kernel-artifact: kernel-debs-qcom-next
       kernel-modules: ${{ contains(inputs.image-variant, 'multimedia') }}
@@ -121,6 +125,6 @@ jobs:
     uses: $/.github/workflows/test-debian-image.yml
     permissions: {}
     with:
-      suite: ${{ inputs.suite }}
-      image-variant: ${{ inputs.image-variant }}
+      suite: ${{ inputs.suite || 'trixie' }}
+      image-variant: ${{ inputs.image-variant || 'console' }}
       kernel-variant: qcom-next
