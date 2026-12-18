@@ -1,0 +1,170 @@
+name: build-debian-image
+
+# Reusable workflow: build a qcom-deb-images Debian image with a kernel from an
+# artifact of the calling run. test-debian-image.yml tests it.
+#
+# One call builds one image (one suite and image variant); callers run it as a
+# matrix over the images they want.
+#
+# Jobs:
+#   kernel-packages
+#                list the kernel packages in kernel-artifact to install.
+#   build        qcom-deb-images' debos.yml, with the kernel packages
+#                kernel-packages listed installed from kernel-artifact instead
+#                of a kernel from APT.
+#   publish-url  print the URL the images were uploaded to, and save it as an
+#                artifact for test-debian-image.yml.
+#
+# TODO: nothing cleans up the images uploaded to S3; find some way to expire
+# them automatically, above all those of the PR builds and of
+# build-debian-image-test.yml.
+# TODO: check that the images land under artifact-s3-dir.
+
+on:
+  workflow_call:
+    inputs:
+      suite:
+        description: 'Debian suite of the image (e.g. trixie, forky)'
+        type: string
+        required: true
+      image-variant:
+        description: 'qcom-deb-images image variant (e.g. console, weston-multimedia)'
+        type: string
+        default: 'console'
+      kernel-variant:
+        description: 'Kernel variant in the image (e.g. qcom-next); names the images and the LAVA results'
+        type: string
+        required: true
+      kernel-artifact:
+        description: 'Artifact of the calling run holding the kernel .debs to install'
+        type: string
+        required: true
+      artifact-s3-dir:
+        description: 'S3 directory to upload the images to, with a trailing /'
+        type: string
+        required: true
+      kernel-modules:
+        description: 'Also install the prebuilt out-of-tree module packages of the kernel (e.g. camx-modules-<release>), for the multimedia images'
+        type: boolean
+        default: false
+    outputs:
+      url:
+        description: 'URL the images were uploaded to'
+        value: ${{ jobs.build.outputs.artifacts_url }}
+
+permissions: {}
+
+jobs:
+  # List the kernel's own packages in kernel-artifact, which holds every
+  # package of the kernel build, for debos.yml to install. debos.yml puts the
+  # whole artifact in a local APT repository and installs the packages named.
+  #
+  # The globs pick linux-image-<release> and linux-headers-<release>, and
+  # with kernel-modules the <module>-modules-<release> packages of the
+  # out-of-tree modules built against the kernel. The kernel release starts
+  # with a digit, which leaves out the meta packages (e.g.
+  # linux-image-qcom-next, linux-image-qcom-next-modules-camx): those of a
+  # published build of the same kernel snapshot have the same name and
+  # version, and APT would take the published ones, which depend on the
+  # published kernel. The -dbg packages are skipped, as a glob cannot leave
+  # them out. Each glob must match, so a missing package fails the build.
+  kernel-packages:
+    name: List the kernel packages
+    runs-on: ubuntu-26.04
+    permissions: {}
+    outputs:
+      packages: ${{ steps.list.outputs.packages }}
+    steps:
+      - name: Download the kernel .debs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.kernel-artifact }}
+          path: kernel-debs
+
+      - name: List the kernel packages
+        id: list
+        env:
+          KERNEL_ARTIFACT: ${{ inputs.kernel-artifact }}
+          KERNEL_DEBS: >-
+            linux-image-[0-9]*.deb linux-headers-[0-9]*.deb
+            ${{ inputs.kernel-modules && '*-modules-[0-9]*.deb' || '' }}
+        run: |
+          set -euo pipefail
+          cd kernel-debs
+          list=()
+          # shellcheck disable=SC2086 # expand the globs
+          for deb in $KERNEL_DEBS; do
+              case "$deb" in *-dbg_*) continue ;; esac
+              if [ ! -f "$deb" ]; then
+                  echo "::error::No ${deb} in ${KERNEL_ARTIFACT}"
+                  exit 1
+              fi
+              list+=("${deb%%_*}")
+          done
+          packages="$(IFS=,; echo "${list[*]}")"
+          echo "Kernel packages: ${packages}"
+          echo "packages=${packages}" >>"$GITHUB_OUTPUT"
+
+  build:
+    name: Build image
+    needs: kernel-packages
+    # TODO: pin to a SHA of qcom-deb-images main once the branch is merged,
+    # and drop qcom_deb_images_ref along with it
+    uses: qualcomm-linux/qcom-deb-images/.github/workflows/debos.yml@wip/obbardc/reusable-workflow-pt1
+    permissions:
+      contents: read
+    with:
+      qcom_deb_images_ref: wip/obbardc/reusable-workflow-pt1
+      runs_on: '["self-hosted", "lecore-prd-u2404-arm64-xlrg-od-ephem"]'
+      # These runners have no /dev/kvm, so fakemachine cannot use its KVM
+      # backend there.
+      use_kvm: false
+      suite: ${{ inputs.suite }}
+      variant: ${{ inputs.image-variant }}
+      kernel_artifact: ${{ inputs.kernel-artifact }}
+      kernel_artifact_packages: ${{ needs.kernel-packages.outputs.packages }}
+      artifact_suffix: -${{ inputs.kernel-variant }}
+      # These images only exist to boot and test the kernel; they are never
+      # released, so their SBOMs and licence summary would go unused and only
+      # slow down every build. The images qcom-deb-images releases get theirs
+      # from its own builds. Always skip them, rather than leave it up to each
+      # caller.
+      skip_sbom: true
+      # The recipe gets the unstripped vmlinux by downloading the kernel's
+      # -dbg package from APT, as <package>=<version>. The kernel here is not
+      # from APT: a pull request build's -pr<N> kernel has no -dbg package
+      # there, and a build of an already published kernel snapshot would get
+      # the published build's vmlinux, not this one's. Always turn it off.
+      extract_dbg_vmlinux: false
+      artifact_s3_bucket: ${{ vars.ARTIFACT_S3_BUCKET }}
+      artifact_s3_dir: ${{ inputs.artifact-s3-dir }}
+
+  # Print the URL and save it as an image-url-<kernel-variant>-<suite>-
+  # <image-variant> artifact, for test-debian-image.yml. A caller running this
+  # as a matrix cannot hand each leg's url output to a second matrix job, as
+  # matrix job outputs collapse to whichever leg wrote last, so the test job
+  # reads the URL of its image from the artifact instead.
+  #
+  # debos.yml also uploads the URL, as a build_url-<kernel-variant> artifact,
+  # but named the same for every suite and image variant.
+  publish-url:
+    name: Publish the image URL
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions: {}
+    steps:
+      - name: Print the image URL
+        env:
+          URL: ${{ needs.build.outputs.artifacts_url }}
+        run: |
+          echo "Images: ${URL}"
+          echo "Images: <${URL}>" >>"$GITHUB_STEP_SUMMARY"
+          echo "${URL}" >image-url
+
+      - name: Upload the image URL
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-url-${{ inputs.kernel-variant }}-${{ inputs.suite }}-${{ inputs.image-variant }}
+          path: image-url
+          # overwrite the URL of an earlier attempt when the job is re-run
+          overwrite: true
