@@ -27,6 +27,9 @@ jobs:
   # ---------------------------------------------------------------------------
   configure-matrix:
     name: Configure build matrix
+    # TODO: TEMPORARY, drop before merging. Skips the build on #214, which
+    # does not change what is built, so its pushes do not use CI time.
+    if: github.head_ref != 'wip/obbardc/autobump-qcom-kernel'
     runs-on: ubuntu-26.04
     permissions:
       contents: read  # actions/checkout
