@@ -19,6 +19,10 @@ name: build-debusine
 # Jobs:
 #   build   (debusine-pkg-builder container): submits prepare's .dsc to Debusine.
 #   publish (self-hosted runner): fetches the .deb files; S3 upload (daily path only).
+#   build-image (image-variants only): Debian images with the kernel, via
+#           build-debian-image.yml.
+#   test-image  (image-variants only): tests of those images, via
+#           test-debian-image.yml (a placeholder for now).
 #   release (debusine-pkg-builder container): Debusine promotion (release path only).
 
 on:
@@ -44,6 +48,10 @@ on:
         description: 'Debusine target workspace for release promotion (empty = daily/S3 path)'
         type: string
         default: ''
+      image-variants:
+        description: 'JSON array of qcom-deb-images image variants to build with the kernel (e.g. ["console"]); empty array builds none'
+        type: string
+        default: '[]'
     secrets:
       DEBUSINE_USER:
         required: true
@@ -151,9 +159,8 @@ jobs:
           echo "Debusine Workspace URL: $WORKSPACE_URL" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
-  # publish: download .deb files from Debusine, share them with later jobs
-  # as an artifact, and upload them to S3 on the daily path (target-workspace
-  # is empty).
+  # publish: download .deb files from Debusine for the image job, and upload
+  # them to S3 on the daily path (target-workspace is empty).
   # ---------------------------------------------------------------------------
   publish:
     name: Publish to S3
@@ -224,6 +231,54 @@ jobs:
           s3_bucket: ${{ vars.ARTIFACT_S3_BUCKET }}
           path: deb-artifacts
           destination: ${{ github.repository_owner }}/pkg/debusine/${{ github.event.repository.name }}/${{ inputs.kernel-variant }}/${{ inputs.suite }}/${{ github.run_id }}-${{ github.run_attempt }}/
+
+  # ---------------------------------------------------------------------------
+  # build-image: build a Debian image with the kernel publish fetched, one per
+  # image variant. The images are uploaded to an image/ directory next to the
+  # kernel .debs in S3.
+  # ---------------------------------------------------------------------------
+  build-image:
+    name: Build image (${{ matrix.image-variant }})
+    needs: publish
+    if: ${{ needs.publish.result == 'success' && inputs.image-variants != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image-variant: ${{ fromJSON(inputs.image-variants) }}
+    uses: $/.github/workflows/build-debian-image.yml
+    permissions:
+      contents: read  # actions/checkout in debos.yml
+    with:
+      suite: ${{ inputs.suite }}
+      image-variant: ${{ matrix.image-variant }}
+      kernel-variant: ${{ inputs.kernel-variant }}
+      kernel-artifact: kernel-debs-${{ inputs.kernel-variant }}-${{ inputs.suite }}
+      kernel-modules: ${{ contains(matrix.image-variant, 'multimedia') }}
+      artifact-s3-dir: ${{ github.repository_owner }}/pkg/debusine/${{ github.event.repository.name }}/${{ inputs.kernel-variant }}/${{ inputs.suite }}/${{ github.run_id }}-${{ github.run_attempt }}/image/
+
+  # ---------------------------------------------------------------------------
+  # test-image: test each image build-image built. A placeholder for now,
+  # printing what it would test; see test-debian-image.yml.
+  #
+  # Runs once every image is built rather than as each one finishes: a job
+  # cannot wait on one leg of a matrix job.
+  # ---------------------------------------------------------------------------
+  test-image:
+    name: Test image (${{ matrix.image-variant }})
+    needs: build-image
+    if: ${{ needs.build-image.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image-variant: ${{ fromJSON(inputs.image-variants) }}
+    uses: $/.github/workflows/test-debian-image.yml
+    permissions: {}
+    with:
+      suite: ${{ inputs.suite }}
+      image-variant: ${{ matrix.image-variant }}
+      kernel-variant: ${{ inputs.kernel-variant }}
+
+  # TODO: gate release etc on the image job
 
   # ---------------------------------------------------------------------------
   # release: promote packages from CI workspace to target Debusine workspace.
