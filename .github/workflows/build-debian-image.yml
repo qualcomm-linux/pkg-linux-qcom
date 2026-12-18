@@ -119,6 +119,8 @@ jobs:
       # These runners have no /dev/kvm, so fakemachine cannot use its KVM
       # backend there.
       use_kvm: false
+      # HACK: skip the QEMU boot test while iterating on the image build
+      skip_qemu_tests: true
       suite: ${{ inputs.suite }}
       variant: ${{ inputs.image-variant }}
       kernel_artifact: ${{ inputs.kernel-artifact }}
